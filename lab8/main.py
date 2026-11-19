@@ -11,6 +11,7 @@ T = 0.5
 NX = NY = 40
 NT = 400
 NT_SPACE = 1000
+SNAPSHOT_TIMES = (0.1, 0.3, 0.5)
 GRAPHS = Path(__file__).resolve().parent / "graphs"
 GRAPHS.mkdir(exist_ok=True)
 
@@ -43,7 +44,7 @@ def sweep(rhs, factors):
     return v
 
 
-def solve(method, nx, ny, nt, history=False):
+def solve(method, nx, ny, nt, history=False, snapshots=()):
     x = np.linspace(0, np.pi / 4, nx + 1)
     y = np.linspace(0, np.log(2), ny + 1)
     hx, hy, tau = x[1], y[1], T / nt
@@ -54,6 +55,8 @@ def solve(method, nx, ny, nt, history=False):
     fy = coefficients(ny - 1, ry, neumann=True)
     u = exact(x[:, None], y[None, :], 0)
     errors = [0.0] if history else None
+    snapshot_steps = {round(t / tau): t for t in snapshots}
+    saved = [u.copy()] if 0 in snapshot_steps else []
 
     for k in range(nt):
         tm = (k + 0.5) * tau
@@ -89,7 +92,13 @@ def solve(method, nx, ny, nt, history=False):
 
         if history:
             errors.append(np.max(np.abs(u - exact(x[:, None], y[None, :], tn))))
+        if k + 1 in snapshot_steps:
+            saved.append(u.copy())
 
+    if history and snapshots:
+        return x, y, u, np.array(errors), saved
+    if snapshots:
+        return saved
     if history:
         return x, y, u, np.array(errors)
     return np.max(np.abs(u - exact(x[:, None], y[None, :], T)))
@@ -97,11 +106,15 @@ def solve(method, nx, ny, nt, history=False):
 
 methods = ("МПН", "МДШ")
 results = {}
+solution_snapshots = {}
 
 plt.figure(figsize=(8, 4.5))
 for method in methods:
-    x, y, u, errors = solve(method, NX, NY, NT, history=True)
+    x, y, u, errors, snaps = solve(
+        method, NX, NY, NT, history=True, snapshots=SNAPSHOT_TIMES
+    )
     results[method] = (x, y, u, errors)
+    solution_snapshots[method] = snaps
     plt.semilogy(np.linspace(0, T, NT + 1)[1:], errors[1:], label=method)
     print(f"\n{method}: hx={x[1]:.6f}, hy={y[1]:.6f}, tau={T / NT:.6f}")
     for t in (0.1, 0.3, T):
@@ -127,6 +140,98 @@ for method in methods:
     plt.tight_layout()
     plt.savefig(GRAPHS / f"error_map_{'adi' if method == 'МПН' else 'fractional'}.png", dpi=150)
     plt.close()
+
+
+def draw_value_panel(ax, x, y, values, title, vmax):
+    mesh = ax.pcolormesh(
+        x,
+        y,
+        values.T,
+        shading="auto",
+        cmap="viridis",
+        vmin=0.0,
+        vmax=vmax,
+        antialiased=False,
+        edgecolors="face",
+        linewidth=0,
+    )
+    ax.set_title(title)
+    ax.set_xlabel("x")
+    ax.set_ylabel("y")
+    ax.text(
+        0.04,
+        0.95,
+        f"max = {values.max():.4f}",
+        transform=ax.transAxes,
+        va="top",
+        color="white",
+    )
+    return mesh
+
+
+def add_right_colorbar(fig, mesh, label):
+    fig.tight_layout(rect=(0, 0, 0.9, 0.94))
+    cax = fig.add_axes([0.915, 0.12, 0.015, 0.72])
+    fig.colorbar(mesh, cax=cax, label=label)
+
+
+gx, gy = results["МПН"][0], results["МПН"][1]
+rows = (("Точное U", None), ("МПН", "МПН"), ("МДШ", "МДШ"))
+vmax = max(max(np.max(s) for s in solution_snapshots[m]) for m in methods)
+
+fig, axes = plt.subplots(
+    len(rows), len(SNAPSHOT_TIMES), figsize=(15, 10.5), sharex=True, sharey=True
+)
+mesh = None
+for j, t in enumerate(SNAPSHOT_TIMES):
+    for i, (label, method) in enumerate(rows):
+        values = (
+            exact(gx[:, None], gy[None, :], t)
+            if method is None
+            else solution_snapshots[method][j]
+        )
+        mesh = draw_value_panel(
+            axes[i, j], gx, gy, values, f"{label}: u(x, y), t = {t:g}", vmax
+        )
+add_right_colorbar(fig, mesh, "u(x, y, t)")
+fig.suptitle(
+    "Значение решения u(x, y, t) в моменты времени t = 0.1, 0.3, 0.5", y=0.985
+)
+plt.savefig(GRAPHS / "solution_maps_all.png", dpi=150)
+plt.close()
+
+for method in methods:
+    mx, my, _, _ = results[method]
+    method_vmax = max(np.max(s) for s in solution_snapshots[method])
+    fig, axes = plt.subplots(
+        1, len(SNAPSHOT_TIMES), figsize=(15, 4.4), sharey=True
+    )
+    for j, t in enumerate(SNAPSHOT_TIMES):
+        mesh = draw_value_panel(
+            axes[j],
+            mx,
+            my,
+            solution_snapshots[method][j],
+            f"{method}: u(x, y), t = {t:g}",
+            method_vmax,
+        )
+    add_right_colorbar(fig, mesh, "u(x, y, t)")
+    fig.suptitle(
+        f"{method}: значение решения u(x, y, t) в три момента времени", y=0.99
+    )
+    plt.savefig(
+        GRAPHS / f"solution_map_{'adi' if method == 'МПН' else 'fractional'}.png",
+        dpi=150,
+    )
+    plt.close()
+
+print("\nЗначения решения в контрольных точках:")
+for method in methods:
+    for j, t in enumerate(SNAPSHOT_TIMES):
+        print(
+            f"  {method}, t={t:.2f}: max u = {solution_snapshots[method][j].max():.6f}, "
+            f"min u = {solution_snapshots[method][j].min():.6f}"
+        )
 
 experiments = (
     ("tau", [20, 40, 80, 160, 320]),
